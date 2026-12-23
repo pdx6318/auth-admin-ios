@@ -189,7 +189,7 @@ final class AdminStore {
                 reportHmacKey: item.reportHmacKey ?? "",
                 privB64: item.privB64 ?? "",
                 pubB64: item.pubB64 ?? "",
-                token: cleanToken(item.token ?? cfg.token ?? "")
+                token: cleanToken(item.token ?? "")
             )
             if !def.privB64.isEmpty {
                 guard let pk = AdminCrypto.importPrivateKey(privB64: def.privB64, expectedPubB64: def.pubB64.isEmpty ? nil : def.pubB64) else {
@@ -293,7 +293,6 @@ final class AdminStore {
             def.privB64 = priv.components(separatedBy: .whitespacesAndNewlines).joined()
             def.pubB64 = AdminCrypto.spkiB64(for: pk.publicKey)
         }
-        if let t = b.token, !t.isEmpty { def.token = cleanToken(t) }
         if let s = b.settings {
             if let o = s.owner, !o.isEmpty { def.repoOwner = o }
             if let r = s.repo, !r.isEmpty { def.repoName = r }
