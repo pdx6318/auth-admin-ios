@@ -38,6 +38,84 @@ struct PolicyView: View {
                     Section { NoticeBanner(notice: notice) }
                 }
 
+                // MARK: 授权清单发布
+                Section {
+                    HStack(spacing: 6) {
+                        if st.dirty {
+                            TagView(text: "有未发布改动", tone: .orange)
+                        } else {
+                            TagView(text: "已与云端同步", tone: .green)
+                        }
+                        if store.autoPublishKeys.contains(key) {
+                            TagView(text: "30 秒后自动发布", tone: .blue)
+                        }
+                        Spacer()
+                        if st.lastPublishAt > 0 {
+                            Text("上次发布 \(AdminFmt.time(st.lastPublishAt))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let err = store.autoPublishError(for: key) {
+                        Text("自动发布失败：\(err)")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Button {
+                        publishNow()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if busy == "publish" || store.publishingKeys.contains(key) {
+                                ProgressView().controlSize(.small)
+                            }
+                            Image(systemName: "arrow.up.circle.fill")
+                            Text("签名并发布到 GitHub").fontWeight(.semibold)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy != nil)
+
+                    Button {
+                        copyManifest()
+                    } label: {
+                        Label("生成并复制 auth.json（可到 GitHub 网页手动替换）", systemImage: "doc.on.doc")
+                    }
+                    .disabled(busy != nil)
+
+                    Button {
+                        pendingConfirm = .fetchOverwrite
+                    } label: {
+                        HStack(spacing: 8) {
+                            if busy == "fetch" { ProgressView() }
+                            Label("从 GitHub 读取现有清单（覆盖本机同 ID 记录）", systemImage: "arrow.down.doc")
+                        }
+                    }
+                    .disabled(busy != nil)
+                } header: {
+                    Text("授权清单发布")
+                } footer: {
+                    Text("「签名并发布」会把当前项目的卡密、设备与运营开关打包成 auth.json，用项目私钥签名后写入 GitHub（\(def?.repoFull ?? "—") @ \(def?.repoBranch ?? "—")）。App 联网拉取并验签后生效，通常几十秒内；任何改动保存后 30 秒也会自动签名上传（连续改动合并为一次发布）。")
+                }
+
+                // MARK: App 上报
+                Section {
+                    Button {
+                        refreshReports()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if busy == "reports" { ProgressView() }
+                            Label("刷新 App 上报（设备 / 卡密 / 免费用户）", systemImage: "arrow.down.circle")
+                            Spacer()
+                        }
+                    }
+                    .disabled(busy != nil)
+                } header: {
+                    Text("App 上报")
+                } footer: {
+                    Text("从 ntfy 拉取 App 的激活 / 到期 / 停用 / 试用 / 免费模式上报（HMAC 校验）：自动填写卡密绑定设备与到期时间，自动登记新用户试用与免费模式用户，并刷新设备列表。")
+                }
+
                 // MARK: 收费 / 免费开关
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
@@ -120,75 +198,6 @@ struct PolicyView: View {
                     Text("新用户免费试用")
                 } footer: {
                     Text("从未激活过的新设备首次联网自动获得一次试用时长；可随时开关或调整。设置 / 关闭后自动签名并发布到 GitHub。")
-                }
-
-                // MARK: 授权清单发布
-                Section {
-                    HStack {
-                        if st.dirty {
-                            TagView(text: "有未发布改动", tone: .orange)
-                        } else {
-                            TagView(text: "已与云端同步", tone: .green)
-                        }
-                        Spacer()
-                        if st.lastPublishAt > 0 {
-                            Text("上次发布 \(AdminFmt.time(st.lastPublishAt))")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Button {
-                        publishNow()
-                    } label: {
-                        HStack(spacing: 8) {
-                            if busy == "publish" { ProgressView().tint(.white) }
-                            Image(systemName: "arrow.up.circle.fill")
-                            Text("签名并发布到 GitHub").fontWeight(.semibold)
-                            Spacer()
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(busy != nil)
-
-                    Button {
-                        copyManifest()
-                    } label: {
-                        Label("生成并复制 auth.json（可到 GitHub 网页手动替换）", systemImage: "doc.on.doc")
-                    }
-                    .disabled(busy != nil)
-
-                    Button {
-                        pendingConfirm = .fetchOverwrite
-                    } label: {
-                        HStack(spacing: 8) {
-                            if busy == "fetch" { ProgressView() }
-                            Label("从 GitHub 读取现有清单（覆盖本机同 ID 记录）", systemImage: "arrow.down.doc")
-                        }
-                    }
-                    .disabled(busy != nil)
-                } header: {
-                    Text("授权清单发布")
-                } footer: {
-                    Text("「签名并发布」会把当前项目的卡密、设备与运营开关打包成 auth.json，用项目私钥签名后写入 GitHub（\(def?.repoFull ?? "—") @ \(def?.repoBranch ?? "—")）。App 联网拉取并验签后生效，通常几十秒内。")
-                }
-
-                // MARK: App 上报
-                Section {
-                    Button {
-                        refreshReports()
-                    } label: {
-                        HStack(spacing: 8) {
-                            if busy == "reports" { ProgressView() }
-                            Label("刷新 App 上报（设备 / 卡密 / 免费用户）", systemImage: "arrow.down.circle")
-                            Spacer()
-                        }
-                    }
-                    .disabled(busy != nil)
-                } header: {
-                    Text("App 上报")
-                } footer: {
-                    Text("从 ntfy 拉取 App 的激活 / 到期 / 停用 / 试用 / 免费模式上报（HMAC 校验）：自动填写卡密绑定设备与到期时间，自动登记新用户试用与免费模式用户，并刷新设备列表。")
                 }
 
                 // MARK: GitHub 仓库

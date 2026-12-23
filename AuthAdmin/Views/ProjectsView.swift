@@ -68,11 +68,12 @@ struct ProjectsView: View {
                 } header: {
                     Text("关于")
                 } footer: {
-                    Text("授权管理台 1.0.0 · 与电脑端后台共用同一套授权协议（ECDSA P-256 签名清单与卡密，卡密前缀与各 App 内置公钥一一对应）。")
+                    Text("授权管理台 1.0.1 · 与电脑端后台共用同一套授权协议（ECDSA P-256 签名清单与卡密，卡密前缀与各 App 内置公钥一一对应）。")
                 }
             }
             .navigationTitle("项目")
             .navigationBarTitleDisplayMode(.inline)
+            .projectToolbar()
             .sheet(isPresented: $showImport) {
                 ConfigImportView(isInitial: false).environment(store)
             }

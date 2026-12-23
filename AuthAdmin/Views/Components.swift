@@ -291,9 +291,63 @@ struct ProjectSwitcherMenu: View {
     }
 }
 
+/// 导航栏「签名发布」小按钮（各标签页共用）：点击立即签名发布；橙点=有未发布改动，红点=自动发布失败
+struct PublishToolbarButton: View {
+    @Environment(AdminStore.self) private var store
+    @State private var resultText = ""
+    @State private var showResult = false
+
+    var body: some View {
+        let key = store.activeKey ?? ""
+        let st = store.state(for: key)
+        let busy = store.publishingKeys.contains(key)
+        let pending = store.autoPublishKeys.contains(key)
+        let failed = store.autoPublishError(for: key) != nil
+        Button {
+            guard let k = store.activeKey else { return }
+            Task {
+                let r = await store.publish(key: k)
+                resultText = r.message
+                showResult = true
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if busy {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.caption)
+                    Text("发布")
+                        .font(.caption.weight(.semibold))
+                    if st.dirty {
+                        Circle()
+                            .fill(failed ? Color.red : Color.orange)
+                            .frame(width: 6, height: 6)
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(AppPalette.accent.opacity(0.13), in: Capsule())
+            .foregroundStyle(AppPalette.accent)
+        }
+        .buttonStyle(.plain)
+        .disabled(busy || store.activeKey == nil)
+        .accessibilityLabel("签名发布")
+        .alert("签名发布", isPresented: $showResult) {
+            Button("好的", role: .cancel) { }
+        } message: {
+            Text(resultText)
+        }
+    }
+}
+
 extension View {
-    /// 让 NavigationStack 标题栏显示项目切换菜单
+    /// 让 NavigationStack 标题栏显示项目切换菜单与「签名发布」小按钮
     func projectToolbar() -> some View {
-        toolbar { ToolbarItem(placement: .principal) { ProjectSwitcherMenu() } }
+        toolbar {
+            ToolbarItem(placement: .principal) { ProjectSwitcherMenu() }
+            ToolbarItem(placement: .topBarTrailing) { PublishToolbarButton() }
+        }
     }
 }

@@ -25,6 +25,14 @@ final class AdminStore {
     var states: [String: ProjectState] = [:]
     var activeKey: String?
 
+    /// 正在签名发布的项目 key（工具栏按钮显示进度）
+    var publishingKeys: Set<String> = []
+    /// 改动后等待 30 秒自动发布的 key
+    var autoPublishKeys: Set<String> = []
+    /// 自动发布失败信息（按项目 key）
+    var autoPublishErrors: [String: String] = [:]
+    @ObservationIgnored private var autoPublishTasks: [String: Task<Void, Never>] = [:]
+
     @ObservationIgnored private var loaded = false
 
     private struct Persisted: Codable {
@@ -106,6 +114,42 @@ final class AdminStore {
     /// 卡密 / 设备操作后调用：dict 下标写入在某些情况下不会触发 @Observable，统一整体回写一次
     private func touchState() {
         states = states
+    }
+
+    // MARK: - 改动后 30 秒自动签名发布
+
+    func autoPublishError(for key: String) -> String? {
+        autoPublishErrors[key]
+    }
+
+    /// 每次改动保存后调用：重新计时 30 秒，到期自动签名并发布到 GitHub（同一项目多次改动只发布一次）
+    private func scheduleAutoPublish(key: String) {
+        autoPublishTasks[key]?.cancel()
+        autoPublishErrors.removeValue(forKey: key)
+        autoPublishKeys.insert(key)
+        autoPublishTasks[key] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            guard !Task.isCancelled else { return }
+            guard let self else { return }
+            self.autoPublishTasks[key] = nil
+            guard let st = self.states[key], st.dirty else {
+                self.autoPublishKeys.remove(key)
+                return
+            }
+            guard let def = self.def(for: key),
+                  !def.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                self.autoPublishKeys.remove(key)
+                self.autoPublishErrors[key] = "未配置 GitHub Token，改动已保存在本机，但未自动发布"
+                return
+            }
+            let r = await self.publish(key: key)
+            self.autoPublishKeys.remove(key)
+            if r.ok {
+                self.autoPublishErrors.removeValue(forKey: key)
+            } else {
+                self.autoPublishErrors[key] = r.message
+            }
+        }
     }
 
     func privateKey(for def: ProjectDef) -> P256.Signing.PrivateKey? {
@@ -314,6 +358,7 @@ final class AdminStore {
         states[def.key] = st
         touchState()
         persistNow()
+        scheduleAutoPublish(key: def.key)
         return "备份导入成功：已恢复私钥、\(def.token.isEmpty ? "" : "GitHub Token、")\(st.cards.count) 条卡密记录、\(st.devices.count) 台设备，运营开关（\(st.free ? "免费模式" : "收费模式") / 新用户试用 \(AdminFmt.trialName(st.trialMin))）。"
     }
 
@@ -394,6 +439,7 @@ final class AdminStore {
             st.cards.insert(contentsOf: created, at: 0)
         }
         persistNow()
+        scheduleAutoPublish(key: key)
         return created
     }
 
@@ -403,6 +449,7 @@ final class AdminStore {
             body(&st.cards[idx])
         }
         persistNow()
+        scheduleAutoPublish(key: key)
     }
 
     func deleteCards(key: String, ids: Set<String>) {
@@ -411,6 +458,7 @@ final class AdminStore {
             st.cards.removeAll { ids.contains($0.id) }
         }
         persistNow()
+        scheduleAutoPublish(key: key)
     }
 
     func batchCardTime(key: String, ids: [String], deltaMinutes: Int, sign: Int) -> String {
@@ -441,6 +489,7 @@ final class AdminStore {
             }
         }
         persistNow()
+        scheduleAutoPublish(key: key)
         return "已为 \(ids.count) 张选中卡密\(sign > 0 ? "增加" : "减少") \(AdminFmt.deltaName(deltaMinutes))：已激活改到期时间 \(actCnt) 张，未激活改激活时长 \(minCnt) 张。改动已保存，发布后生效。"
     }
 
@@ -453,6 +502,7 @@ final class AdminStore {
             }
         }
         persistNow()
+        scheduleAutoPublish(key: key)
     }
 
     // MARK: - 设备直授
@@ -484,6 +534,7 @@ final class AdminStore {
             }
         }
         persistNow()
+        scheduleAutoPublish(key: key)
         return "已保存：\(code) 授权至 \(AdminFmt.time(exp))（发布到 GitHub 后生效）"
     }
 
@@ -495,6 +546,7 @@ final class AdminStore {
             }
         }
         persistNow()
+        scheduleAutoPublish(key: key)
     }
 
     func deleteDevice(key: String, code: String) {
@@ -502,6 +554,7 @@ final class AdminStore {
             st.devices.removeAll { $0.code == code }
         }
         persistNow()
+        scheduleAutoPublish(key: key)
     }
 
     func batchDeviceTime(key: String, codes: [String], deltaMinutes: Int, sign: Int) -> String {
@@ -519,6 +572,7 @@ final class AdminStore {
             }
         }
         persistNow()
+        scheduleAutoPublish(key: key)
         return "已为 \(codes.count) 台选中设备\(sign > 0 ? "增加" : "减少") \(AdminFmt.deltaName(deltaMinutes)) 授权时长，发布后生效。"
     }
 
@@ -533,6 +587,7 @@ final class AdminStore {
             }
         }
         persistNow()
+        scheduleAutoPublish(key: key)
     }
 
     func batchDeviceDelete(key: String, codes: [String]) {
@@ -541,6 +596,7 @@ final class AdminStore {
             st.devices.removeAll { set.contains($0.code) }
         }
         persistNow()
+        scheduleAutoPublish(key: key)
     }
 
     /// 设备列表视图：设备直授 + 已激活卡密绑定的设备
@@ -784,6 +840,9 @@ final class AdminStore {
 
     func publish(key: String) async -> OpResult {
         guard let def = def(for: key) else { return .fail("项目不存在") }
+        if publishingKeys.contains(key) { return .fail("正在签名发布中，请稍候") }
+        publishingKeys.insert(key)
+        defer { publishingKeys.remove(key) }
         do {
             let text = try buildManifestText(key: key)
             let msg = try await AdminAPI.publishManifest(def: def, manifestText: text)
@@ -791,6 +850,10 @@ final class AdminStore {
                 st.dirty = false
                 st.lastPublishAt = AdminFmt.nowMs()
             }
+            autoPublishTasks[key]?.cancel()
+            autoPublishTasks[key] = nil
+            autoPublishKeys.remove(key)
+            autoPublishErrors.removeValue(forKey: key)
             touchState()
             persistNow()
             return .ok(msg)
@@ -910,6 +973,7 @@ final class AdminStore {
             }
             touchState()
             persistNow()
+            if changedDevices || cardChanged { scheduleAutoPublish(key: key) }
             if updated > 0 {
                 return .ok("已从 App 上报更新 \(updated) 条记录" + (changedDevices ? "（含新用户试用 / 免费模式设备自动登记）" : "") + "，设备列表已同步，发布到 GitHub 后生效。")
             }
