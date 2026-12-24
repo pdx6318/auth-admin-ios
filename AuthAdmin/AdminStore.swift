@@ -533,7 +533,11 @@ final class AdminStore {
             if let idx = st.devices.firstIndex(where: { $0.code == code }) {
                 st.devices[idx].exp = exp
                 st.devices[idx].ban = false
-                st.devices[idx].note = note
+                // 续期 / 调整授权时若未填写备注，保留之前改过的备注不变（要清除备注请用「改备注」留空保存）
+                let keep = note.isEmpty
+                    ? (!st.devices[idx].note.isEmpty ? st.devices[idx].note : (st.deviceNotes[code] ?? ""))
+                    : note
+                st.devices[idx].note = keep
                 st.devices[idx].updatedAt = now
             } else {
                 // 仅卡密设备转为设备直授时，沿用之前在本机保存的备注

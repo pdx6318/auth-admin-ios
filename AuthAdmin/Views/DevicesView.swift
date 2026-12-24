@@ -546,9 +546,14 @@ struct DeviceGrantView: View {
                 }
 
                 Section {
-                    TextField("备注（可选，例如买家昵称）", text: $note)
+                    TextField("备注（留空则保留原备注，例如买家昵称）", text: $note, axis: .vertical)
+                        .lineLimit(2...5)
                 } header: {
                     Text("备注")
+                } footer: {
+                    if isRenew {
+                        Text("不修改备注时保持之前设置的备注不变。")
+                    }
                 }
 
                 Section {
@@ -576,6 +581,17 @@ struct DeviceGrantView: View {
                 loaded = true
                 if !prefillCode.isEmpty { code = prefillCode.uppercased() }
                 if !prefillNote.isEmpty { note = prefillNote }
+                let now = Date()
+                if isRenew {
+                    // 续期 / 调整授权默认直接修改到期时间，并带出当前到期时间
+                    mode = .datetime
+                    if let d = existing, d.exp > Int64(now.timeIntervalSince1970 * 1000) + 60_000 {
+                        expireDate = Date(timeIntervalSince1970: Double(d.exp) / 1000.0)
+                    } else {
+                        expireDate = now.addingTimeInterval(86400)
+                    }
+                    if note.isEmpty, let d = existing, !d.note.isEmpty { note = d.note }
+                }
             }
         }
     }
@@ -706,7 +722,8 @@ struct DeviceDetailView: View {
                     Section {
                         if let d = r.dev {
                             Button {
-                                grantNote = d.note
+                                // 用合并后的有效备注（含仅卡密设备保存的备注），避免续期时把备注清空
+                                grantNote = r.note
                                 showGrant = true
                             } label: {
                                 Label("续期 / 调整授权", systemImage: "clock.arrow.circlepath")

@@ -390,7 +390,7 @@ struct PolicyView: View {
         case .toggleFree:
             return st.free
                 ? "一键切回收费模式：未授权、已到期、已作废、已停用的设备会在 App 联网同步后恢复锁定。确定并立即签名发布到 GitHub？"
-                : "一键开启免费模式：所有设备（含未授权 / 已到期 / 已作废）打开 App 都无需卡密直接使用。确定并立即签名发布到 GitHub？"
+                : "一键开启免费模式：所有未被单独停用的设备（含未授权 / 已到期 / 已作废）打开 App 都无需卡密直接使用；已停用的设备联网同步后仍会锁定。确定并立即签名发布到 GitHub？"
         case .trialClose:
             return "关闭新用户免费试用？关闭后新设备必须输入卡密或由后台授权才能使用。确定并立即签名发布到 GitHub？"
         case .fetchOverwrite:
