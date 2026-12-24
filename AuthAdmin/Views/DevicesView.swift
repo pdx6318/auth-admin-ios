@@ -30,6 +30,12 @@ private enum DeviceConfirm: String, Identifiable {
     var id: String { rawValue }
 }
 
+private struct NoteEditReq: Identifiable {
+    let id = UUID()
+    let codes: [String]
+    let initial: String
+}
+
 struct DevicesView: View {
     @Environment(AdminStore.self) private var store
     @State private var search = ""
@@ -41,6 +47,7 @@ struct DevicesView: View {
     @State private var pendingConfirm: DeviceConfirm?
     @State private var notice: Notice?
     @State private var refreshing = false
+    @State private var noteReq: NoteEditReq?
 
     var body: some View {
         let key = store.activeKey ?? ""
@@ -75,12 +82,41 @@ struct DevicesView: View {
                     } else {
                         ForEach(rows) { row in
                             deviceRow(row, now: now, free: st.free)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button {
+                                        editNote(row)
+                                    } label: {
+                                        Label("改备注", systemImage: "pencil")
+                                    }
+                                    .tint(.blue)
+                                }
+                                .contextMenu {
+                                    Button {
+                                        editNote(row)
+                                    } label: {
+                                        Label(row.note.isEmpty ? "添加设备备注" : "编辑设备备注", systemImage: "pencil")
+                                    }
+                                    Button {
+                                        copyToPasteboard(row.code)
+                                        notice = Notice(kind: .ok, text: "已复制设备码 \(row.code)")
+                                    } label: {
+                                        Label("复制设备码", systemImage: "doc.on.doc")
+                                    }
+                                    if let d = row.dev {
+                                        Button {
+                                            store.toggleDeviceBan(key: key, code: row.code)
+                                            notice = Notice(kind: .ok, text: d.ban ? "已恢复该设备（发布后生效）" : "已停用该设备，发布后联网同步即被锁定")
+                                        } label: {
+                                            Label(d.ban ? "恢复（解除停用）" : "停用该设备", systemImage: d.ban ? "checkmark.circle" : "nosign")
+                                        }
+                                    }
+                                }
                         }
                     }
                 } header: {
                     Text("设备列表（\(rows.count)）")
                 } footer: {
-                    Text("设备直授、新用户试用、免费模式用户（自动登记）与已激活卡密的设备合并展示；有效到期 = 设备直授到期与卡密到期中较晚者。右上角云朵可拉取 App 上报，加号可按设备直接授权。")
+                    Text("设备直授、新用户试用、免费模式用户（自动登记）与已激活卡密的设备合并展示；有效到期 = 设备直授到期与卡密到期中较晚者。设备左滑或长按即可改备注，点进详情也能改；右上角云朵可拉取 App 上报，加号可按设备直接授权。")
                 }
             }
             .listStyle(.insetGrouped)
@@ -133,6 +169,10 @@ struct DevicesView: View {
                 }
                 .environment(store)
             }
+            .sheet(item: $noteReq) { req in
+                DeviceNoteEditor(key: key, codes: req.codes, initialNote: req.initial)
+                    .environment(store)
+            }
             .confirmationDialog(dialogTitle, isPresented: Binding(
                 get: { pendingConfirm != nil },
                 set: { if !$0 { pendingConfirm = nil } }
@@ -167,6 +207,7 @@ struct DevicesView: View {
         return rows.filter { r in
             if r.code.contains(q) { return true }
             if let d = r.dev, d.note.uppercased().contains(q) { return true }
+            if r.note.uppercased().contains(q) { return true }
             if r.cards.contains(where: { $0.id.contains(q) }) { return true }
             return false
         }
@@ -247,8 +288,16 @@ struct DevicesView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if let d = row.dev, !d.note.isEmpty {
-                        Text(d.note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    if !row.note.isEmpty {
+                        HStack(alignment: .top, spacing: 4) {
+                            Image(systemName: "note.text")
+                                .font(.caption2)
+                                .padding(.top, 1)
+                            Text(row.note)
+                                .font(.caption)
+                                .lineLimit(3)
+                        }
+                        .foregroundStyle(.secondary)
                     }
                     if let card = row.card {
                         Text("卡密 \(card.id) 激活\(card.revoke ? "（已作废）" : "")\(card.note.isEmpty ? "" : " · \(card.note)")")
@@ -310,6 +359,17 @@ struct DevicesView: View {
                 .buttonStyle(.bordered)
                 .font(.footnote.weight(.semibold))
 
+                Button {
+                    guard requireSelection() else { return }
+                    let picked = store.deviceRows(key: store.activeKey ?? "").filter { selected.contains($0.code) }
+                    let notes = Set(picked.map { $0.note })
+                    noteReq = NoteEditReq(codes: picked.map { $0.code }, initial: notes.count == 1 ? (picked.first?.note ?? "") : "")
+                } label: {
+                    Label("备注", systemImage: "pencil")
+                }
+                .buttonStyle(.bordered)
+                .font(.footnote.weight(.semibold))
+
                 Button(role: .destructive) {
                     guard requireSelection() else { return }
                     pendingConfirm = .ban
@@ -349,6 +409,10 @@ struct DevicesView: View {
             return false
         }
         return true
+    }
+
+    private func editNote(_ row: DeviceRow) {
+        noteReq = NoteEditReq(codes: [row.code], initial: row.note)
     }
 
     private func applyDelta(_ sign: Int, _ minutes: Int) {
@@ -554,6 +618,7 @@ struct DeviceDetailView: View {
     @State private var showGrant = false
     @State private var confirmDelete = false
     @State private var grantNote = ""
+    @State private var noteReq: NoteEditReq?
 
     private var row: DeviceRow? {
         store.deviceRows(key: key).first(where: { $0.code == code })
@@ -589,12 +654,33 @@ struct DeviceDetailView: View {
                         }
                         if let d = r.dev {
                             infoRow("设备直授到期", d.exp > 0 ? AdminFmt.time(d.exp) : "—")
-                            if !d.note.isEmpty { infoRow("设备备注", d.note) }
                         } else {
                             infoRow("设备直授", "未登记（仅来自卡密）")
                         }
                     } header: {
                         Text("设备信息")
+                    }
+
+                    Section {
+                        HStack(alignment: .top) {
+                            Text(r.note.isEmpty ? "未填写备注" : r.note)
+                                .foregroundStyle(r.note.isEmpty ? .secondary : .primary)
+                                .textSelection(.enabled)
+                            Spacer(minLength: 8)
+                            Button {
+                                noteReq = NoteEditReq(codes: [r.code], initial: r.note)
+                            } label: {
+                                Label(r.note.isEmpty ? "添加" : "修改", systemImage: "pencil")
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    } header: {
+                        Text("设备备注")
+                    } footer: {
+                        Text(r.dev == nil
+                             ? "该设备来自已激活卡密（未设备直授），备注只保存在本机管理台，不影响卡密使用。"
+                             : "备注可随时修改，不会改变授权时长或状态；保存后自动发布到授权清单。")
                     }
 
                     if let card = r.card {
@@ -640,7 +726,7 @@ struct DeviceDetailView: View {
                             }
                         } else {
                             Button {
-                                grantNote = "卡密 \(r.card?.id ?? "") 激活"
+                                grantNote = r.note.isEmpty ? "卡密 \(r.card?.id ?? "") 激活" : r.note
                                 showGrant = true
                             } label: {
                                 Label("转为设备直授", systemImage: "person.crop.circle.badge.plus")
@@ -665,6 +751,10 @@ struct DeviceDetailView: View {
                 DeviceGrantView(key: key, prefillCode: code, prefillNote: grantNote, isRenew: row?.dev != nil)
                     .environment(store)
             }
+            .sheet(item: $noteReq) { req in
+                DeviceNoteEditor(key: key, codes: req.codes, initialNote: req.initial)
+                    .environment(store)
+            }
             .confirmationDialog("删除该设备的直授记录？（已激活的卡密不受影响；已到期会立即失效，发布后生效）",
                                 isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除设备直授记录", role: .destructive) {
@@ -684,5 +774,114 @@ struct DeviceDetailView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing)
         }
+    }
+}
+
+
+// MARK: - 设备备注编辑（单台 / 批量通用）
+
+/// 直接编辑设备备注名称：打开即可改写，不要求先续期；留空保存即清除。
+/// 可多行、不限字数、不改动授权时长与停用状态；设备直授备注随清单发布，仅卡密设备备注只存本机。
+struct DeviceNoteEditor: View {
+    let key: String
+    /// 要改备注的设备码（1 台为单台编辑，多台为批量设置同一备注）
+    let codes: [String]
+    var initialNote: String = ""
+
+    @Environment(AdminStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var loaded = false
+
+    private var isBatch: Bool { codes.count > 1 }
+    private var singleCode: String { codes.first ?? "" }
+    private var cardOnlySingle: Bool {
+        guard codes.count == 1 else { return false }
+        return !store.state(for: key).devices.contains { $0.code == singleCode }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if isBatch {
+                        HStack {
+                            Text("已选设备")
+                            Spacer()
+                            Text("\(codes.count) 台").foregroundStyle(.secondary)
+                        }
+                        Text(codes.joined(separator: "  "))
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    } else {
+                        HStack {
+                            Text("设备码")
+                            Spacer()
+                            Text(singleCode)
+                                .font(.system(.body, design: .monospaced).weight(.semibold))
+                                .textSelection(.enabled)
+                        }
+                        if cardOnlySingle {
+                            TagView(text: "仅卡密（未设备直授）", tone: .gray)
+                        }
+                    }
+                } header: {
+                    Text("设备")
+                } footer: {
+                    if isBatch {
+                        Text("保存后会把下面填写的备注写入这 \(codes.count) 台设备（原备注会被覆盖）；留空保存即清除它们的备注。")
+                    } else if cardOnlySingle {
+                        Text("该设备来自已激活卡密，备注只保存在本机管理台，不影响卡密使用。")
+                    } else {
+                        Text("备注会随授权清单发布到 GitHub，可用于记录买家昵称、渠道等，列表顶部搜索框可直接搜备注。")
+                    }
+                }
+
+                Section {
+                    TextField("设备备注名称（可留空，支持多行）", text: $text, axis: .vertical)
+                        .lineLimit(3...12)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if !text.isEmpty {
+                        HStack {
+                            Spacer()
+                            Text("\(text.count) 字")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                } header: {
+                    Text("备注名称")
+                } footer: {
+                    Text("只改备注，不会改变授权时长、到期时间与停用状态；保存后立即生效。")
+                }
+            }
+            .navigationTitle(isBatch ? "批量改设备备注" : "编辑设备备注")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { save() }
+                        .fontWeight(.semibold)
+                }
+            }
+            .onAppear {
+                guard !loaded else { return }
+                loaded = true
+                text = initialNote
+            }
+        }
+    }
+
+    private func save() {
+        if isBatch {
+            _ = store.batchSetDeviceNote(key: key, codes: codes, note: text)
+        } else {
+            _ = store.setDeviceNote(key: key, code: singleCode, note: text)
+        }
+        dismiss()
     }
 }

@@ -254,6 +254,7 @@ final class AdminStore {
                 st.devices = item.devices ?? []
                 st.free = item.free ?? false
                 st.trialMin = max(0, item.trialMin ?? 0)
+                st.deviceNotes = item.deviceNotes ?? [:]
                 states[def.key] = st
             }
         }
@@ -292,6 +293,7 @@ final class AdminStore {
         var cardPrefix: String
         var reportTopic: String
         var reportHmacKey: String
+        var deviceNotes: [String: String]? = nil
     }
 
     func exportBackupText(key: String) -> String? {
@@ -303,7 +305,8 @@ final class AdminStore {
             cards: st.cards, devices: st.devices,
             settings: BackupSettings(owner: def.repoOwner, repo: def.repoName, branch: def.repoBranch, free: st.free, trialMin: st.trialMin),
             appName: def.appName, cardPrefix: def.cardPrefix,
-            reportTopic: def.reportTopic, reportHmacKey: def.reportHmacKey
+            reportTopic: def.reportTopic, reportHmacKey: def.reportHmacKey,
+            deviceNotes: st.deviceNotes
         )
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -347,6 +350,7 @@ final class AdminStore {
         }
         if let cards = b.cards { st.cards = cards }
         if let devices = b.devices { st.devices = devices }
+        if let notes = b.deviceNotes { st.deviceNotes = notes }
         st.dirty = true
         guard let idx = projects.firstIndex(where: { $0.key == key }) else { throw AdminError("项目不存在") }
         let oldKey = key
@@ -380,6 +384,7 @@ final class AdminStore {
         var devices: [AdminDevice]
         var free: Bool
         var trialMin: Int
+        var deviceNotes: [String: String]? = nil
     }
 
     private struct ConfigExport: Codable {
@@ -397,7 +402,8 @@ final class AdminStore {
                 repoOwner: d.repoOwner, repoName: d.repoName, repoBranch: d.repoBranch,
                 reportTopic: d.reportTopic, reportHmacKey: d.reportHmacKey,
                 privB64: d.privB64, pubB64: d.pubB64, token: d.token,
-                cards: s.cards, devices: s.devices, free: s.free, trialMin: s.trialMin
+                cards: s.cards, devices: s.devices, free: s.free, trialMin: s.trialMin,
+                deviceNotes: s.deviceNotes
             )
         }
         let cfg = ConfigExport(active: activeKey ?? projects.first?.key ?? "", projects: list)
@@ -530,8 +536,11 @@ final class AdminStore {
                 st.devices[idx].note = note
                 st.devices[idx].updatedAt = now
             } else {
-                st.devices.insert(AdminDevice(code: code, exp: exp, ban: false, activatedAt: now, note: note, updatedAt: now), at: 0)
+                // 仅卡密设备转为设备直授时，沿用之前在本机保存的备注
+                let inherited = note.isEmpty ? (st.deviceNotes[code] ?? "") : note
+                st.devices.insert(AdminDevice(code: code, exp: exp, ban: false, activatedAt: now, note: inherited, updatedAt: now), at: 0)
             }
+            st.deviceNotes.removeValue(forKey: code)
         }
         persistNow()
         scheduleAutoPublish(key: key)
@@ -551,10 +560,80 @@ final class AdminStore {
 
     func deleteDevice(key: String, code: String) {
         mutateState(key, markDirty: true) { st in
+            // 删除设备直授记录后若该设备还有已激活卡密，保留备注供设备列表继续显示
+            if let d = st.devices.first(where: { $0.code == code }), !d.note.isEmpty {
+                st.deviceNotes[code] = d.note
+            }
             st.devices.removeAll { $0.code == code }
         }
         persistNow()
         scheduleAutoPublish(key: key)
+    }
+
+    // MARK: - 设备备注（独立编辑，不影响授权时长 / 状态）
+
+    /// 直接设置一台设备的备注名称：设备直授写入设备记录并随清单发布；
+    /// 仅卡密设备（未设备直授）写入本机 deviceNotes，同样在设备列表显示与搜索。
+    /// 留空即清除备注。不限制字符与长度，也不改到期时间 / 停用状态。
+    @discardableResult
+    func setDeviceNote(key: String, code rawCode: String, note: String) -> String {
+        let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !code.isEmpty else { return "设备码为空" }
+        let n = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = AdminFmt.nowMs()
+        let hasDev = state(for: key).devices.contains { $0.code == code }
+        mutateState(key, markDirty: hasDev) { st in
+            if let idx = st.devices.firstIndex(where: { $0.code == code }) {
+                st.devices[idx].note = n
+                st.devices[idx].updatedAt = now
+                st.deviceNotes.removeValue(forKey: code)
+            } else if n.isEmpty {
+                st.deviceNotes.removeValue(forKey: code)
+            } else {
+                st.deviceNotes[code] = n
+            }
+        }
+        touchState()
+        persistNow()
+        if hasDev { scheduleAutoPublish(key: key) }
+        if n.isEmpty {
+            return "已清除 \(code) 的备注" + (hasDev ? "（保存后自动发布）" : "")
+        }
+        return "已保存 \(code) 的备注：\(n)" + (hasDev ? "（发布后同步到清单）" : "（仅卡密设备，备注只保存在本机管理台）")
+    }
+
+    /// 批量给多台设备写入同一备注（留空即清除这些设备的备注）
+    @discardableResult
+    func batchSetDeviceNote(key: String, codes: [String], note: String) -> String {
+        let n = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = AdminFmt.nowMs()
+        var touchedDev = 0
+        var touchedCards = 0
+        mutateState(key, markDirty: false) { st in
+            for raw in codes {
+                let code = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                guard !code.isEmpty else { continue }
+                if let idx = st.devices.firstIndex(where: { $0.code == code }) {
+                    st.devices[idx].note = n
+                    st.devices[idx].updatedAt = now
+                    st.deviceNotes.removeValue(forKey: code)
+                    touchedDev += 1
+                } else if n.isEmpty {
+                    st.deviceNotes.removeValue(forKey: code)
+                } else {
+                    st.deviceNotes[code] = n
+                    touchedCards += 1
+                }
+            }
+            if touchedDev > 0 { st.dirty = true }
+        }
+        touchState()
+        persistNow()
+        if touchedDev > 0 { scheduleAutoPublish(key: key) }
+        let total = touchedDev + touchedCards
+        return n.isEmpty
+            ? "已清除 \(total) 台设备的备注"
+            : "已为 \(total) 台设备设置备注「\(n)」" + (touchedDev > 0 ? "（设备直授部分保存后自动发布）" : "（仅保存在本机管理台）")
     }
 
     func batchDeviceTime(key: String, codes: [String], deltaMinutes: Int, sign: Int) -> String {
@@ -637,6 +716,11 @@ final class AdminStore {
             if let da = e.dev?.activatedAt, da > 0 { regs.append(da) }
             for c in e.cards where c.activatedAt > 0 { regs.append(c.activatedAt) }
             e.registeredAt = regs.min() ?? 0
+            if let d = e.dev {
+                e.note = d.note
+            } else {
+                e.note = st.deviceNotes[code] ?? ""
+            }
             map[code] = e
         }
         let withDev = order.filter { map[$0]?.dev != nil }

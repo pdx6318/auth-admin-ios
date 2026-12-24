@@ -170,13 +170,16 @@ struct ProjectState: Codable {
     var dirty: Bool = false
     var lastPullAt: Int64 = 0
     var lastPublishAt: Int64 = 0
+    /// 仅卡密设备（未登记设备直授）的备注，按设备码保存；只保存在本机管理台，不写入授权清单
+    var deviceNotes: [String: String] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case cards, devices, free, trialMin, dirty, lastPullAt, lastPublishAt
+        case cards, devices, free, trialMin, dirty, lastPullAt, lastPublishAt, deviceNotes
     }
 
     init(cards: [AdminCard] = [], devices: [AdminDevice] = [], free: Bool = false, trialMin: Int = 0,
-         dirty: Bool = false, lastPullAt: Int64 = 0, lastPublishAt: Int64 = 0) {
+         dirty: Bool = false, lastPullAt: Int64 = 0, lastPublishAt: Int64 = 0,
+         deviceNotes: [String: String] = [:]) {
         self.cards = cards
         self.devices = devices
         self.free = free
@@ -184,6 +187,7 @@ struct ProjectState: Codable {
         self.dirty = dirty
         self.lastPullAt = lastPullAt
         self.lastPublishAt = lastPublishAt
+        self.deviceNotes = deviceNotes
     }
 
     init(from decoder: Decoder) throws {
@@ -195,6 +199,7 @@ struct ProjectState: Codable {
         dirty = (try? c.decode(Bool.self, forKey: .dirty)) ?? false
         lastPullAt = (try? c.decode(Int64.self, forKey: .lastPullAt)) ?? 0
         lastPublishAt = (try? c.decode(Int64.self, forKey: .lastPublishAt)) ?? 0
+        deviceNotes = (try? c.decode([String: String].self, forKey: .deviceNotes)) ?? [:]
     }
 }
 
@@ -216,6 +221,7 @@ struct ConfigProjectImport: Decodable {
     var devices: [AdminDevice]?
     var free: Bool?
     var trialMin: Int?
+    var deviceNotes: [String: String]?
 }
 
 struct ConfigFileImport: Decodable {
@@ -227,6 +233,7 @@ struct ConfigFileImport: Decodable {
     var cards: [AdminCard]?
     var devices: [AdminDevice]?
     var settings: ConfigSettingsImport?
+    var deviceNotes: [String: String]?
 }
 
 struct ConfigSettingsImport: Decodable {
@@ -250,6 +257,8 @@ struct DeviceRow: Identifiable {
     var cardExp: Int64 = 0
     var effectiveExp: Int64 = 0
     var registeredAt: Int64 = 0
+    /// 设备备注：设备直授取 dev.note；仅卡密设备取本机保存的 deviceNotes
+    var note: String = ""
     var id: String { code }
 }
 
